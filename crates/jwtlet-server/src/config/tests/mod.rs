@@ -23,6 +23,7 @@ fn valid_config() -> JwtletConfig {
     JwtletConfig {
         token_exchange_port: 8080,
         management_port: 8081,
+        token_exchange_path: String::new(),
         bind: DEFAULT_BIND_ADDRESS,
         issuer: Some("https://jwtlet.example.com".to_string()),
         storage_backend: StorageBackend::Memory,
@@ -97,6 +98,24 @@ fn validate_fails_when_issuer_invalid() {
     let mut cfg = valid_config();
     cfg.issuer = Some("not-a-url".to_string());
     assert_error_contains(&cfg, "issuer is not a valid URL");
+}
+
+#[test]
+fn token_exchange_path_accepts_empty_and_absolute_paths() {
+    for path in ["", "/auth", "/api/auth"] {
+        let mut cfg = valid_config();
+        cfg.token_exchange_path = path.to_string();
+        assert!(cfg.validate().is_ok(), "expected {path:?} to be valid");
+    }
+}
+
+#[test]
+fn validate_fails_when_token_exchange_path_is_malformed() {
+    for path in ["api/auth", "/api/auth/", "/", "/api//auth", "/api/{id}", "/api auth"] {
+        let mut cfg = valid_config();
+        cfg.token_exchange_path = path.to_string();
+        assert_error_contains(&cfg, "token_exchange_path must be empty or start with '/'");
+    }
 }
 
 #[test]

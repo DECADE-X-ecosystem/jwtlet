@@ -65,6 +65,7 @@ pub async fn run_server(
     join_set.spawn(run_token_exchange_api(
         config.bind.clone(),
         config.token_exchange_port,
+        config.token_exchange_path.clone(),
         token_service,
         key_resolver,
         metadata,
@@ -106,6 +107,7 @@ pub async fn run_server(
 async fn run_token_exchange_api(
     bind: IpAddr,
     port: u16,
+    base_path: String,
     service: Arc<TokenExchangeService>,
     key_resolver: Arc<dyn JwkSetProvider>,
     metadata: Arc<AuthorizationServerMetadata>,
@@ -113,29 +115,44 @@ async fn run_token_exchange_api(
 ) -> Result<(), ServerError> {
     let addr = format!("{bind}:{port}");
     let listener = TcpListener::bind(&addr).await?;
-    info!("Token exchange API listening on {addr}");
+    info!("Token exchange API listening on {addr}{base_path}");
 
     let state = ExchangeApiState {
         token_service: service,
         key_resolver,
         metadata,
     };
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/token", post(token_exchange))
-        .route("/.well-known/jwks.json", get(get_swk_set))
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(get_authorization_server_metadata),
-        )
-        .with_state(state)
-        .layer(TraceLayer::new_for_http().make_span_with(make_http_span));
+    let app = token_exchange_router(&base_path, state).layer(TraceLayer::new_for_http().make_span_with(make_http_span));
 
     axum::serve(listener, app)
         .with_graceful_shutdown(cancel.cancelled_owned())
         .await?;
 
     Ok(())
+}
+
+/// The token exchange API: `/token` and the JWKS under `base_path` (empty for the root); `/health` and the
+/// authorization server metadata, at the well-known URI of the issuer (RFC 8414), at the root.
+fn token_exchange_router(base_path: &str, state: ExchangeApiState) -> Router {
+    let metadata_path = state.metadata.well_known_path();
+    let api = Router::new()
+        .route("/token", post(token_exchange))
+        .route("/.well-known/jwks.json", get(get_swk_set))
+        .with_state(state.clone());
+    let root = Router::new()
+        .route(&metadata_path, get(get_authorization_server_metadata))
+        .with_state(state);
+    with_base_path(base_path, api, root)
+}
+
+/// Nests `api` under `base_path` (empty for the root), next to the `root` routes and `/health` for the probes.
+fn with_base_path(base_path: &str, api: Router, root: Router) -> Router {
+    let api = if base_path.is_empty() {
+        api
+    } else {
+        Router::new().nest(base_path, api)
+    };
+    Router::new().route("/health", get(health)).merge(root).merge(api)
 }
 
 async fn run_management_api(
@@ -213,5 +230,54 @@ async fn wait_for_shutdown() {
 async fn wait_for_shutdown() {
     if let Err(e) = tokio::signal::ctrl_c().await {
         error!("ctrl_c signal error: {e}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::with_base_path;
+    use axum::{Router, body::Body, http::Request, http::StatusCode, routing::get, routing::post};
+    use tower::ServiceExt;
+
+    async fn status(app: &Router, method: &str, uri: &str) -> StatusCode {
+        let request = Request::builder().method(method).uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    fn api() -> Router {
+        Router::new().route("/token", post(|| async { "token" }))
+    }
+
+    fn root() -> Router {
+        Router::new().route("/.well-known/oauth-authorization-server", get(|| async { "metadata" }))
+    }
+
+    #[tokio::test]
+    async fn serves_the_api_at_the_root_without_base_path() {
+        let app = with_base_path("", api(), root());
+        assert_eq!(status(&app, "POST", "/token").await, StatusCode::OK);
+        assert_eq!(
+            status(&app, "GET", "/.well-known/oauth-authorization-server").await,
+            StatusCode::OK
+        );
+        assert_eq!(status(&app, "GET", "/health").await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn serves_the_api_under_the_base_path_and_health_and_metadata_at_the_root() {
+        let app = with_base_path("/api/auth", api(), root());
+        assert_eq!(status(&app, "POST", "/api/auth/token").await, StatusCode::OK);
+        assert_eq!(status(&app, "POST", "/token").await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            status(&app, "GET", "/.well-known/oauth-authorization-server").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, "GET", "/api/auth/.well-known/oauth-authorization-server").await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(status(&app, "GET", "/health").await, StatusCode::OK);
+        assert_eq!(status(&app, "GET", "/api/auth/health").await, StatusCode::NOT_FOUND);
     }
 }

@@ -184,6 +184,12 @@ pub struct JwtletConfig {
     pub token_exchange_port: u16,
     #[serde(default = "default_management_port")]
     pub management_port: u16,
+    /// Path prefix of the token exchange API (`/token`, `/.well-known/jwks.json`), e.g. `/api/auth`, so that the
+    /// API can share a host with other services behind a plain prefix route. Empty (the default) serves it at
+    /// the root. `/health` stays at the root, and the authorization server metadata at the well-known URI of
+    /// `issuer` (RFC 8414); the metadata advertises the token endpoint and JWKS under `issuer` + this path.
+    #[serde(default)]
+    pub token_exchange_path: String,
     #[serde(default = "default_bind")]
     pub bind: IpAddr,
     /// The canonical URL of this server (e.g. `https://jwtlet.example.com`).
@@ -209,6 +215,7 @@ impl Default for JwtletConfig {
         Self {
             token_exchange_port: DEFAULT_TOKEN_EXCHANGE_PORT,
             management_port: DEFAULT_MANAGEMENT_PORT,
+            token_exchange_path: String::new(),
             bind: DEFAULT_BIND_ADDRESS,
             issuer: None,
             storage_backend: StorageBackend::Memory,
@@ -235,6 +242,21 @@ impl JwtletConfig {
                 errors.push(format!("issuer is not a valid URL: '{url}'"));
             }
             _ => {}
+        }
+
+        // Token exchange path: empty, or a path such as "/api/auth"
+        let path = &self.token_exchange_path;
+        if !path.is_empty()
+            && (!path.starts_with('/')
+                || path.ends_with('/')
+                || path.contains("//")
+                || path
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '{' | '}' | '*' | '?' | '#')))
+        {
+            errors.push(format!(
+                "token_exchange_path must be empty or start with '/' and not end with '/' (e.g. \"/api/auth\"), got '{path}'"
+            ));
         }
 
         // Vault configuration
