@@ -277,7 +277,7 @@ async fn assemble(config: &JwtletConfig, store: Arc<dyn ResourceStore>) -> Resul
         service_account_authorizer,
         management_verifier,
         management_client_audience,
-        metadata: Arc::new(AuthorizationServerMetadata::new(issuer)),
+        metadata: Arc::new(AuthorizationServerMetadata::new(issuer, &config.token_exchange_path)),
     })
 }
 
